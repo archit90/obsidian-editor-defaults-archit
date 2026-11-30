@@ -1,6 +1,6 @@
 {
   "name": "obsidian-editor-defaults-archit",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Keeps the vault's plugins and every setting that differs from the defaults (Obsidian's, core plugins, hotkeys, property types, CSS snippets, each plugin's) in vault-settings.yml: every change is written into it, and \"Reload from file\" applies it, installing its plugins. Also: [[path]] links without the |alias, full-path heading links, YYYY-MM-DD date properties.",
   "license": "MIT",
   "author": "Archit Gupta",
