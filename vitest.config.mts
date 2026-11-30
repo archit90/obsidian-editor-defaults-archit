@@ -3,11 +3,11 @@ import { fileURLToPath } from "node:url";
 
 // Unit tests for the plugin's pure logic. `obsidian` has no runtime outside the app, so tests get a small stub.
 export default defineConfig({
-  // the bundled settings note (src/vault-settings.md) as a string, as esbuild loads it
+  // the bundled settings file (src/vault-settings.yml) as a string, as esbuild loads it
   plugins: [
     {
-      name: "md-text",
-      transform: (code, id) => (id.endsWith(".md") ? `export default ${JSON.stringify(code)};` : null),
+      name: "yml-text",
+      transform: (code, id) => (id.endsWith(".yml") ? `export default ${JSON.stringify(code)};` : null),
     },
   ],
   resolve: {

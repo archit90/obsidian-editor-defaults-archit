@@ -39,8 +39,8 @@ export const PICK_LINK = "_test/ed-z/Ed pick target";
 /** Property types (types.json) of the fixture notes' properties. */
 export const TYPES = { ed_created: "datetime", ed_due: "date", ed_org: "multitext", ed_src: "text" };
 
-/** The settings note the suite uses (its own path, so a copy of a real vault keeps its note): what the cases expect. */
-export const SETTINGS_NOTE = "_test/ed-settings.md";
+/** The settings file the suite uses (its own path, so a copy of a real vault keeps its file): what the cases expect. */
+export const SETTINGS_FILE = "_test/ed-settings.yml";
 export const WANT = {
   attachmentFolder: "u",
   config: { newLinkFormat: "absolute", trashOption: "local" },
@@ -75,41 +75,24 @@ export const WANT = {
   ],
 };
 const hk = keys => `[${keys.map(k => JSON.stringify([...k.modifiers, k.key].join("+"))).join(", ")}]`;
-export const SETTINGS_TEXT = `# Vault settings
+export const SETTINGS_TEXT = `# The suite's settings file.
 
-The suite's settings note.
+obsidian:
+  # Obsidian's settings the cases check
+  app:
+    newLinkFormat: ${WANT.config.newLinkFormat}
+    attachmentFolderPath: ${WANT.attachmentFolder}
+    trashOption: ${WANT.config.trashOption}
 
-## Obsidian
+  core-plugins:
+${WANT.corePlugins.map(r => (r.onlyWith ? `    ${r.id}: { enabled: ${r.enabled}, onlyWith: ${r.onlyWith.id} }` : `    ${r.id}: ${r.enabled}`)).join("\n")}
 
-\`\`\`vault-settings
-obsidian: app
-settings:
-  newLinkFormat: ${WANT.config.newLinkFormat}
-  attachmentFolderPath: ${WANT.attachmentFolder}
-  trashOption: ${WANT.config.trashOption}
-\`\`\`
+  hotkeys:
+${WANT.hotkeys.map(h => `    ${h.command}: ${hk(h.keys)}`).join("\n")}
 
-## Core plugins
-
-\`\`\`vault-settings
-obsidian: core-plugins
-settings:
-${WANT.corePlugins.map(r => (r.onlyWith ? `  ${r.id}: { enabled: ${r.enabled}, onlyWith: ${r.onlyWith.id} }` : `  ${r.id}: ${r.enabled}`)).join("\n")}
-\`\`\`
-
-## Hotkeys
-
-\`\`\`vault-settings
-obsidian: hotkeys
-settings:
-${WANT.hotkeys.map(h => `  ${h.command}: ${hk(h.keys)}`).join("\n")}
-\`\`\`
-
-## Editor Defaults (Archit)
-
-\`\`\`vault-settings
-plugin: editor-defaults-archit
-source: github:archit90/obsidian-editor-defaults-archit
-\`\`\`
+plugins:
+  # this plugin
+  editor-defaults-archit:
+    source: github:archit90/obsidian-editor-defaults-archit
 `;
-NOTES[SETTINGS_NOTE] = SETTINGS_TEXT;
+NOTES[SETTINGS_FILE] = SETTINGS_TEXT;

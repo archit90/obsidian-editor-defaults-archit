@@ -1,24 +1,24 @@
-import { App, PluginSettingTab, Setting } from "obsidian";
+import { App, Platform, PluginSettingTab, Setting } from "obsidian";
 import type EditorDefaultsPlugin from "./main";
 
 export interface Settings {
   forceRootPaths: boolean; // heading and block links picked from [[ get the path from the vault root
   stripAlias: boolean; // drop the |alias the dropdown appends
   isoDates: boolean; // Date / Date & time properties as YYYY-MM-DD text, not the locale-formatted picker
-  setupEnabled: boolean; // apply the settings note to the vault and take Settings changes into it
-  setupNote: string; // the settings note's path
+  setupEnabled: boolean; // keep the settings file in step with the vault (and reload it on request)
+  settingsFile: string; // the settings file's path
+  autoUpdate: boolean; // keep the file's community plugins at their latest release
 }
 
-export const DEFAULT_NOTE = "Vault settings.md";
-/** An earlier build's default, in a system folder: a data.json that saved it moves to the vault root with the default. */
-const OLD_DEFAULT_NOTE = "_s/Vault settings.md";
+export const DEFAULT_FILE = "vault-settings.yml";
 
 export const DEFAULTS: Settings = {
   forceRootPaths: true,
   stripAlias: true,
   isoDates: true,
   setupEnabled: true,
-  setupNote: DEFAULT_NOTE,
+  settingsFile: DEFAULT_FILE,
+  autoUpdate: true,
 };
 
 /** Each setting's name in the settings tab. */
@@ -26,13 +26,14 @@ export const SETTING_NAMES: Record<keyof Settings, string> = {
   forceRootPaths: "Heading and block links use the path from the vault root",
   stripAlias: "Insert [[path]] without alias",
   isoDates: "Dates in properties as YYYY-MM-DD (date & time with seconds)",
-  setupEnabled: "Set up the vault from the settings note",
-  setupNote: "Settings note",
+  setupEnabled: "Keep the vault's settings in the settings file",
+  settingsFile: "Settings file",
+  autoUpdate: "Update community plugins automatically",
 };
 
 export type BoolKey = { [K in keyof Settings]: Settings[K] extends boolean ? K : never }[keyof Settings];
 
-const BOOL_KEYS: BoolKey[] = ["forceRootPaths", "stripAlias", "isoDates", "setupEnabled"];
+const BOOL_KEYS: BoolKey[] = ["forceRootPaths", "stripAlias", "isoDates", "setupEnabled", "autoUpdate"];
 
 /** The saved settings (data.json) over the defaults: unknown keys (an older version's too) and wrong types are ignored. */
 export function parseSettings(raw: unknown): Settings {
@@ -43,17 +44,23 @@ export function parseSettings(raw: unknown): Settings {
     const v = get(key);
     if (typeof v === "boolean") out[key] = v;
   }
-  const note = get("setupNote");
-  if (typeof note === "string" && note.trim().endsWith(".md") && note.trim() !== OLD_DEFAULT_NOTE)
-    out.setupNote = note.trim();
+  const file = get("settingsFile");
+  if (typeof file === "string" && isYamlPath(file.trim())) out.settingsFile = file.trim();
   return out;
+}
+
+/** A settings file's path: a .yml or .yaml file. */
+export function isYamlPath(path: string): boolean {
+  return /\.ya?ml$/i.test(path) && !path.startsWith("/") && !path.split("/").includes("..");
 }
 
 const logError = (e: unknown) => console.error("[editor-defaults] could not save the settings", e);
 
 export class EditorDefaultsTab extends PluginSettingTab {
-  /** The note path as typed: applied when the field loses focus or the tab closes, never half-typed. */
-  private noteDraft: string | null = null;
+  /** The file path as typed: applied when the field loses focus or the tab closes, never half-typed. */
+  private fileDraft: string | null = null;
+  /** Where the vault setup's status is drawn (redrawn alone when the status changes). */
+  private statusEl: HTMLElement | null = null;
 
   constructor(
     app: App,
@@ -62,29 +69,33 @@ export class EditorDefaultsTab extends PluginSettingTab {
     super(app, plugin);
   }
 
-  private toggle(desc: string, key: BoolKey) {
-    new Setting(this.containerEl)
+  private toggle(desc: string, key: BoolKey, el: HTMLElement = this.containerEl) {
+    new Setting(el)
       .setName(SETTING_NAMES[key])
       .setDesc(desc)
       .addToggle(t =>
         t.setValue(this.plugin.settings[key]).onChange(v => {
           this.plugin.settings[key] = v;
           const saved = key === "isoDates" ? this.plugin.isoDatesChanged() : this.plugin.saveSettings();
-          saved.catch(logError);
+          saved.then(() => this.showStatus()).catch(logError);
         }),
       );
   }
 
-  private commitNote() {
-    const draft = this.noteDraft?.trim();
-    this.noteDraft = null;
-    if (!draft || draft === this.plugin.settings.setupNote || !draft.endsWith(".md")) return;
-    this.plugin.settings.setupNote = draft;
-    this.plugin.saveSettings().catch(logError);
+  private commitFile() {
+    const draft = this.fileDraft?.trim();
+    this.fileDraft = null;
+    if (!draft || draft === this.plugin.settings.settingsFile || !isYamlPath(draft)) return;
+    this.plugin.settings.settingsFile = draft;
+    this.plugin
+      .saveSettings()
+      .then(() => this.showStatus())
+      .catch(logError);
   }
 
   override hide() {
-    this.commitNote();
+    this.commitFile();
+    this.statusEl = null;
     super.hide();
   }
 
@@ -108,52 +119,83 @@ export class EditorDefaultsTab extends PluginSettingTab {
     containerEl.createEl("p", {
       cls: "setting-item-description",
       text:
-        "The settings note lists this vault's plugins (where they come from, whether they're on) and the settings " +
-        "that differ from the defaults: Obsidian's, the core plugins', the hotkeys, the property types and each " +
-        "plugin's. Editor Defaults (Archit) applies it at start and whenever it changes. A change you make in " +
-        "Settings is written into the note; a change made any other way (a synced file, another plugin) is put " +
-        "back. Installing or removing a plugin always asks first.",
+        "The settings file lists this vault's plugins (where they come from, whether they're on) and every setting " +
+        "that differs from its default: Obsidian's, the core plugins', the hotkeys, the property types, the CSS " +
+        "snippets and each plugin's. Every change in the vault is written into it at once. When the file is " +
+        'changed outside Obsidian (sync, git, an editor), "Reload from file" applies it to the vault. Installing ' +
+        "or removing a plugin always asks first.",
     });
-    this.toggle("Apply the settings note and keep it up to date.", "setupEnabled");
+    this.toggle("Write the vault's settings into the file, and reload it on request.", "setupEnabled");
     new Setting(containerEl)
-      .setName(SETTING_NAMES.setupNote)
-      .setDesc("Path from the vault root. Applied when you leave the field.")
+      .setName(SETTING_NAMES.settingsFile)
+      .setDesc("A .yml file, path from the vault root. Applied when you leave the field.")
       .addText(t => {
-        t.setValue(this.noteDraft ?? this.plugin.settings.setupNote).onChange(v => {
-          this.noteDraft = v;
+        t.setValue(this.fileDraft ?? this.plugin.settings.settingsFile).onChange(v => {
+          this.fileDraft = v;
         });
-        t.inputEl.addEventListener("blur", () => this.commitNote());
+        t.inputEl.addEventListener("blur", () => this.commitFile());
       });
-    const st = this.plugin.setup.status;
-    const status = new Setting(containerEl).setName("Status");
+    this.toggle(
+      'Plugins the file lists with "source: community" are updated to their latest version a minute after Obsidian ' +
+        'starts and once a day, as "Check for updates" and "Update all" under Community plugins do. One with a ' +
+        '"version:" in the file stays at it. The file\'s GitHub plugins are installed and updated by BRAT.',
+      "autoUpdate",
+    );
+    this.statusEl = containerEl.createDiv();
+    this.showStatus();
+  }
+
+  /** Draws the status again (the vault setup calls it when it changes); nothing while the tab isn't shown. */
+  showStatus() {
+    const el = this.statusEl;
+    if (!el?.isConnected) return;
+    el.empty();
+    const setup = this.plugin.setup;
+    const st = setup.status;
+    const path = this.plugin.settings.settingsFile;
+    const status = new Setting(el).setName("Status");
     const lines: string[] = [];
-    if (st.note === "off") lines.push("Off.");
-    else if (st.note === "missing") lines.push(`There is no note at ${this.plugin.settings.setupNote}.`);
+    if (st.file === "off") lines.push("Off.");
+    else if (st.file === "missing") lines.push(`There is no file at ${path}.`);
     else {
+      if (st.outside) lines.push(`${path} changed outside Obsidian since it was last applied here.`);
       const d = st.differences;
       lines.push(
         d.length
-          ? `The vault differs from the note in ${d.length}: ${d.slice(0, 5).join("; ")}${d.length > 5 ? "…" : ""}`
-          : "The vault matches the note.",
+          ? `The vault differs from the file in ${d.length}: ${d.slice(0, 5).join("; ")}${d.length > 5 ? "…" : ""}`
+          : "The vault matches the file.",
       );
       if (st.install.length) lines.push(`To install: ${st.install.join(", ")}.`);
       if (st.uninstall.length) lines.push(`To remove: ${st.uninstall.join(", ")}.`);
-      for (const e of st.errors) lines.push(`Block at line ${e.at.line} isn't used: ${e.message}`);
+      for (const e of st.errors)
+        lines.push(`Line ${e.at.line}${e.at.name ? ` (${e.at.name})` : ""} isn't used: ${e.message}`);
     }
     status.setDesc(lines.join("\n"));
     status.descEl.addClass("editor-defaults-status");
-    if (st.note === "missing")
+    const redraw = () => this.showStatus();
+    if (st.file === "missing")
       status.addButton(b =>
         b
           .setButtonText("Create from the default")
           .setCta()
-          .onClick(() => void this.plugin.setup.run(true).then(() => this.display())),
+          .onClick(() => void setup.create().then(redraw)),
       );
-    else if (st.note === "ok") {
+    else if (st.file === "ok") {
+      const pending = st.outside || st.differences.length > 0 || st.install.length > 0 || st.uninstall.length > 0;
+      status.addButton(b => {
+        b.setButtonText("Reload from file")
+          .setTooltip(`Apply ${path} to the vault: its plugins and every setting it lists`)
+          .onClick(() => void setup.reload().then(redraw));
+        if (pending) b.setCta();
+      });
       status.addButton(b =>
-        b.setButtonText("Apply now").onClick(() => void this.plugin.setup.run(true).then(() => this.display())),
+        b
+          .setButtonText("Update file from vault")
+          .setTooltip(`Write this vault's plugins and settings into ${path}`)
+          .onClick(() => void setup.updateFileFromVault().then(redraw)),
       );
-      status.addButton(b => b.setButtonText("Open the note").onClick(() => void this.plugin.openSetupNote()));
+      if (!Platform.isMobile)
+        status.addButton(b => b.setButtonText("Open the file").onClick(() => this.plugin.openSettingsFile()));
     }
   }
 }

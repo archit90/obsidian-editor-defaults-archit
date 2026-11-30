@@ -82,6 +82,11 @@ make_vault() {
 }
 
 stop() {
+  # quit as a user does (the window closed), so the browser stores what it holds (localStorage); killed after 8 s
+  if [ -f "$BASE/obs.pid" ] && [ -f "$HERE/cdp.mjs" ] && curl -s "localhost:$PORT/json/version" >/dev/null 2>&1; then
+    CDP_PORT=$PORT timeout 5 node "$HERE/cdp.mjs" 'setTimeout(() => window.close(), 100), 1' >/dev/null 2>&1
+    for _ in $(seq 16); do kill -0 "$(cat "$BASE/obs.pid")" 2>/dev/null || break; sleep 0.5; done
+  fi
   [ -f "$BASE/obs.pid" ] && { pkill -TERM -P "$(cat "$BASE/obs.pid")" 2>/dev/null; kill "$(cat "$BASE/obs.pid")" 2>/dev/null; }
   pkill -f -- "--user-data-dir=$P" 2>/dev/null
   [ -f "$BASE/xvfb.pid" ] && kill "$(cat "$BASE/xvfb.pid")" 2>/dev/null

@@ -1,9 +1,9 @@
-// Hotkey labels and clash checks for the hotkeys the settings note sets, and a small list helper for notices.
+// Hotkey labels and clash checks for the hotkeys the settings file sets, and a small list helper for notices.
 import type { Hotkey } from "obsidian";
 
-/** A hotkey of another command that is the same key as one the settings note sets. */
+/** A hotkey of another command that is the same key as one the settings file sets. */
 export interface HotkeyClash {
-  /** The command the note sets the hotkey for. */
+  /** The command the settings file sets the hotkey for. */
   command: string;
   /** The other command with the same hotkey. */
   other: string;
@@ -32,7 +32,8 @@ export function hotkeyLabel(k: Hotkey, isMac: boolean): string {
 
 /**
  * Other commands whose effective hotkeys (their own, or their defaults when they have none) include a hotkey
- * the settings note sets (`wanted`). `effective` maps every existing command id to its hotkeys. An enforced command
+ * the settings file sets (`wanted`). Two commands that both have it in the file clash too, reported once (as the
+ * pair's first command by id). `effective` maps every existing command id to its hotkeys. An enforced command
  * that doesn't exist (its plugin isn't installed or enabled) clashes with nothing: Obsidian skips a hotkey whose
  * command doesn't exist and runs the next one with that key.
  */
@@ -47,7 +48,7 @@ export function hotkeyClashes(
     for (const k of keys) {
       const want = comboKey(k, isMac);
       for (const [other, theirs] of Object.entries(effective)) {
-        if (other in wanted) continue;
+        if (other === command || (other in wanted && other < command)) continue;
         if (theirs.some(t => comboKey(t, isMac) === want)) out.push({ command, other, label: hotkeyLabel(k, isMac) });
       }
     }

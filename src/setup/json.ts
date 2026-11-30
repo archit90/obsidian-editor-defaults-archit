@@ -1,6 +1,6 @@
-// JSON values as the settings note and Obsidian's config files hold them, and the three operations the vault setup
-// needs: merge the note's values into a file, find where a file differs from the note, and take changed values
-// from a file into the note. Pure, no Obsidian imports.
+// JSON values as the settings file and Obsidian's config files hold them, and the three operations the vault setup
+// needs: merge the settings file's values into a config file, find where a config file differs from them, and take
+// changed values from a config file into the settings file. Pure, no Obsidian imports.
 
 export type Json = null | boolean | number | string | Json[] | JsonObject;
 export interface JsonObject {
@@ -91,14 +91,14 @@ export function differences(values: JsonObject, actual: unknown, prefix = ""): s
   return out;
 }
 
-/** What `capture` changed in the note's values. */
+/** What `capture` changed in the settings file's values. */
 export interface Captured {
   values: JsonObject;
-  /** Paths the note now holds that it didn't. */
+  /** Paths the settings file now holds that it didn't. */
   added: string[];
-  /** Paths whose value in the note changed. */
+  /** Paths whose value in the settings file changed. */
   changed: string[];
-  /** Paths taken out of the note: set back to their default. */
+  /** Paths taken out of the settings file: set back to their default. */
   removed: string[];
 }
 
@@ -114,13 +114,13 @@ function defaultAt(defaults: Defaults | undefined, path: string): Json | undefin
 }
 
 /**
- * The note's `values` after a file changed from `before` to `after`. The note holds only what differs from the
+ * The settings file's `values` after a config file changed from `before` to `after`. It holds only what differs from the
  * defaults, so:
- * - a top-level key whose value changed is taken into the note, unless it now equals its default (`defaults`),
- *   in which case it's taken out of the note;
- * - where the note holds an object for a key and the file too, only the parts that changed are taken;
- * - a key removed from the file (set back to its default: a hotkey restored, a property type unset) is taken out
- *   of the note.
+ * - a top-level key whose value changed is taken in, unless it now equals its default (`defaults`), in which
+ *   case it's taken out;
+ * - where the settings file holds an object for a key and the config file too, only the parts that changed are taken;
+ * - a key removed from the config file (set back to its default: a hotkey restored, a property type unset) is
+ *   taken out.
  * `ignore` lists top-level keys never taken.
  */
 export function capture(
@@ -168,7 +168,7 @@ export function capture(
   return result;
 }
 
-/** `values` without what equals its default: what a note made from a vault holds. */
+/** `values` without what equals its default: what the settings file holds when it's made from a vault. */
 export function withoutDefaults(values: JsonObject, defaults: Defaults, prefix = ""): JsonObject {
   const out: JsonObject = {};
   for (const [k, v] of Object.entries(values)) {

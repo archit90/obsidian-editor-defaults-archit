@@ -30,6 +30,12 @@ describe("hotkey clashes", () => {
       { command: "templater-obsidian:create-new-note-from-template", other: "editor:toggle-bold", label: "Alt+N" },
     ]);
   });
+  it("two commands both given the hotkey in the file clash once", () => {
+    const bold: Record<string, Hotkey[]> = { "editor:toggle-bold": [{ modifiers: ["Alt"], key: "N" }] };
+    expect(hotkeyClashes({ ...templater, ...bold }, { ...templater, ...bold }, false)).toEqual([
+      { command: "editor:toggle-bold", other: "templater-obsidian:create-new-note-from-template", label: "Alt+N" },
+    ]);
+  });
   it("an enforced command that doesn't exist (Templater not installed) clashes with nothing", () => {
     expect(hotkeyClashes(HOTKEYS, { "editor:toggle-bold": [{ modifiers: ["Alt"], key: "N" }] }, false)).toEqual([]);
   });

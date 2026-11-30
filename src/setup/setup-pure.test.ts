@@ -1,10 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { parseYaml } from "obsidian";
+import { parseDocument } from "yaml";
 import { capture, differences, equal, merged, toJson, withoutDefaults } from "./json";
 import { formatHotkey, normalHotkeys, parseHotkey } from "./hotkeys";
-import { addLinesAfter, appendSection, findBlocks, replaceBlockYaml } from "./note";
-import { appliesHere, blockValue, readNote, wantedCorePlugins } from "./model";
-import { bundledNote } from "./setup";
+import { fingerprint, readEntries, setEntry } from "./file";
+import { appliesHere, entryPlace, entryValue, readFile, wantedCorePlugins } from "./model";
+import BUNDLED from "../vault-settings.yml";
 
 describe("json", () => {
   it("merges objects key by key; lists and values replace", () => {
@@ -59,100 +59,145 @@ describe("hotkeys", () => {
   });
 });
 
-const NOTE = `---
-type: system
----
+const FILE = `# head comment
 
-# Vault settings
+obsidian:
+  # why the links
+  app:
+    newLinkFormat: absolute # inline
+    attachmentFolderPath: u
 
-Why.
+  hotkeys:
+    app:go-back: [Mod+Alt+ArrowLeft, "Mod+["]
 
-## Templater
-
-Templates in _t.
-
-\`\`\`vault-settings
-plugin: templater-obsidian
-settings:
-  templates_folder: _t
-\`\`\`
-
-## Other
-
-\`\`\`js
-not: a block
-\`\`\`
-
-\`\`\`vault-settings
-obsidian: app
-settings:
-  newLinkFormat: absolute
-\`\`\`
+plugins:
+  # Templater: templates in _t/
+  templater-obsidian:
+    source: community
+    settings:
+      templates_folder: _t
+  dataview:
 `;
 
-describe("note", () => {
-  it("finds blocks with their headings, skipping other fences", () => {
-    const b = findBlocks(NOTE);
-    expect(b.map(x => [x.heading, x.line])).toEqual([
-      ["Templater", 13],
-      ["Other", 25],
+describe("file", () => {
+  it("reads the entries of both sections, with their lines", () => {
+    const { entries, errors } = readEntries(FILE);
+    expect(errors).toEqual([]);
+    expect(entries.map(e => [e.at.name, e.at.line])).toEqual([
+      ["obsidian.app", 5],
+      ["obsidian.hotkeys", 9],
+      ["plugins.templater-obsidian", 14],
+      ["plugins.dataview", 18],
     ]);
-    expect(b[0].yaml).toBe("plugin: templater-obsidian\nsettings:\n  templates_folder: _t\n");
+    expect(entries[3].value).toEqual({});
   });
-  it("replaces one block's YAML and keeps the prose", () => {
-    const b = findBlocks(NOTE)[1];
-    const out = replaceBlockYaml(NOTE, b, "obsidian: app\nsettings:\n  newLinkFormat: relative");
-    expect(out).toContain("newLinkFormat: relative\n```\n");
-    expect(out.replace("relative", "absolute")).toBe(NOTE);
+  it("a YAML error, a duplicate key or another top-level key: the file can't be used", () => {
+    expect(readEntries("obsidian:\n  app: [\n").errors[0].message).toMatch(/^YAML: /);
+    expect(readEntries("plugins:\n  a: {}\n  a: {}\n").errors[0].message).toMatch(/^YAML: /);
+    expect(readEntries("other: 1\n").errors[0]).toEqual({
+      at: { line: 1, name: "other" },
+      message: "other: the file has only obsidian: and plugins:",
+    });
+    expect(readEntries("").entries).toEqual([]);
   });
-  it("adds dated lines after a block, in order", () => {
-    let t = addLinesAfter(NOTE, findBlocks(NOTE)[0], ["`a` added"]);
-    t = addLinesAfter(t, findBlocks(t)[0], ["`b` added"]);
-    expect(t).toContain("templates_folder: _t\n```\n\n- `a` added\n- `b` added\n\n## Other");
-    const last = addLinesAfter(NOTE, findBlocks(NOTE)[1], ["`c`"]);
-    expect(last.endsWith("```\n\n- `c`\n")).toBe(true);
+  it("updates an entry in place: comments, blank lines and unchanged keys stay", () => {
+    const out = setEntry(FILE, "obsidian", "app", { newLinkFormat: "relative", trashOption: "local" });
+    expect(out).toContain("# why the links\n  app:\n    newLinkFormat: relative # inline\n    trashOption: local\n\n");
+    expect(out).not.toContain("attachmentFolderPath");
+    expect(out.startsWith("# head comment\n\nobsidian:\n")).toBe(true);
+    // nothing else moved
+    const back = setEntry(out, "obsidian", "app", { newLinkFormat: "absolute", attachmentFolderPath: "u" });
+    expect(back).toBe(FILE);
   });
-  it("appends a section", () => {
-    const t = appendSection("# X\n", "Dataview", "Added from Settings.", "plugin: dataview\n");
-    expect(t).toBe("# X\n\n## Dataview\n\nAdded from Settings.\n\n```vault-settings\nplugin: dataview\n```\n");
-    expect(findBlocks(t)[0].heading).toBe("Dataview");
+  it("writes lists of plain values in brackets and CSS as a | block; a new entry goes at the end of its section", () => {
+    const css = ".a {\n  color: red;\n}\n";
+    let out = setEntry(FILE, "obsidian", "snippets", { wide: { enabled: true, css } });
+    out = setEntry(out, "obsidian", "hotkeys", { "app:go-back": ["Mod+["], "x:y": ["Alt+N", "Mod+K"] });
+    expect(out).toContain('    app:go-back: ["Mod+["]\n    x:y: [Alt+N, Mod+K]\n');
+    expect(out).toContain(
+      "  snippets:\n    wide:\n      enabled: true\n      css: |\n        .a {\n          color: red;\n        }\n",
+    );
+    expect(out.indexOf("snippets:")).toBeLessThan(out.indexOf("plugins:"));
+    const e = readEntries(out).entries.find(x => x.key === "snippets");
+    expect(e?.value).toEqual({ wide: { enabled: true, css } });
+    const p = setEntry(out, "plugins", "calendar", { source: "community" });
+    expect(p.endsWith("  dataview:\n  calendar:\n    source: community\n")).toBe(true);
+    // a plugin's comment stays when its settings change
+    const t = setEntry(p, "plugins", "templater-obsidian", {
+      source: "community",
+      settings: { templates_folder: "t" },
+    });
+    expect(t).toContain(
+      "  # Templater: templates in _t/\n  templater-obsidian:\n    source: community\n    settings:\n      templates_folder: t\n",
+    );
+  });
+  it("a key new in an entry goes where the entry's order puts it", () => {
+    const t = setEntry(FILE, "plugins", "templater-obsidian", {
+      source: "community",
+      state: "disabled",
+      settings: { templates_folder: "_t" },
+    });
+    expect(t).toContain("  templater-obsidian:\n    source: community\n    state: disabled\n    settings:\n");
+  });
+  it("makes the sections of an empty file, obsidian: first", () => {
+    let t = setEntry("# only a comment\n", "plugins", "dataview", { source: "community" });
+    t = setEntry(t, "obsidian", "app", { trashOption: "local" });
+    expect(t).toBe(
+      "# only a comment\n\nobsidian:\n  app:\n    trashOption: local\nplugins:\n  dataview:\n    source: community\n",
+    );
+  });
+  it("never writes into a file with a YAML error", () => {
+    expect(() => setEntry("obsidian: [\n", "obsidian", "app", {})).toThrow();
+  });
+  it("fingerprints the text", () => {
+    expect(fingerprint(FILE)).toBe(fingerprint(FILE));
+    expect(fingerprint(FILE)).not.toBe(fingerprint(`${FILE} `));
   });
 });
 
 describe("model", () => {
-  it("reads blocks and reports errors without stopping", () => {
-    const text =
-      NOTE +
-      "\n```vault-settings\nplugin: x\nstate: gone\n```\n" +
-      "\n```vault-settings\nobsidian: app\n```\n" +
-      "\n```vault-settings\nobsidian: hotkeys\nsettings:\n  app:go-back: [Hyper+X]\n```\n" +
-      "\n```vault-settings\n: bad: yaml\n```\n" +
-      "\n```vault-settings\nobsidian: canvas\nonly: mobile\nsettings: { newFileFolderPath: c }\n```\n" +
-      "\n```vault-settings\nplugin: brat-x\nsource: github:o/r\nversion: '1.0.1'\n```\n";
-    const n = readNote(text, parseYaml);
+  it("reads entries and reports the wrong ones without stopping", () => {
+    const text = `obsidian:
+  app: { newLinkFormat: absolute }
+  hotkeys:
+    app:go-back: [Hyper+X]
+  canvas: { newFileFolderPath: c }
+  workspace: { a: 1 }
+  snippets:
+    ok: { enabled: true, css: "a {}" }
+plugins:
+  x: { state: gone }
+  typo: { setting: { a: 1 } }
+  brat-x: { source: github:o/r, version: "1.0.1" }
+  mobile-only: { only: mobile }
+`;
+    const n = readFile(text);
     expect(n.blocks.map(b => (b.kind === "plugin" ? b.id : b.target))).toEqual([
-      "templater-obsidian",
       "app",
       "config:canvas",
+      "snippets",
       "brat-x",
+      "mobile-only",
     ]);
-    expect(n.errors.map(e => e.message)).toEqual([
-      "state: enabled, disabled or uninstalled",
-      "app is set by an earlier block already",
-      'hotkeys of "app:go-back": a list like [Mod+Alt+ArrowLeft, "Mod+["] ([] for none)',
-      expect.stringMatching(/^YAML: /),
+    expect(n.errors.map(e => [e.at.name, e.message])).toEqual([
+      ["obsidian.hotkeys", 'hotkeys of "app:go-back": a list like [Mod+Alt+ArrowLeft, "Mod+["] ([] for none)'],
+      ["obsidian.workspace", expect.stringMatching(/the name of a config file/)],
+      ["plugins.x", "state: enabled, disabled or uninstalled"],
+      ["plugins.typo", expect.stringMatching(/^setting: a plugin has source, state/)],
     ]);
-    const canvas = n.blocks[2];
-    expect(appliesHere(canvas, false)).toBe(false);
-    expect(appliesHere(canvas, true)).toBe(true);
     const brat = n.blocks[3];
     expect(brat.kind === "plugin" && brat.source).toEqual({ type: "github", repo: "o/r" });
-    expect(blockValue(brat, { a: 1 })).toEqual({
-      plugin: "brat-x",
-      source: "github:o/r",
-      version: "1.0.1",
-      settings: { a: 1 },
-    });
+    expect(entryValue(brat, { a: 1 })).toEqual({ source: "github:o/r", version: "1.0.1", settings: { a: 1 } });
+    expect(entryValue(brat, {})).toEqual({ source: "github:o/r", version: "1.0.1" });
+    expect(entryValue(n.blocks[0], { trashOption: "local" })).toEqual({ trashOption: "local" });
+    expect(appliesHere(n.blocks[4], false)).toBe(false);
+    expect(appliesHere(n.blocks[4], true)).toBe(true);
+    expect(entryPlace("plugin:dataview")).toEqual({ section: "plugins", name: "dataview" });
+    expect(entryPlace("config:canvas")).toEqual({ section: "obsidian", name: "canvas" });
+  });
+  it("a snippet needs its CSS", () => {
+    expect(readFile("obsidian:\n  snippets:\n    s: { enabled: true }\n").errors[0].message).toMatch(/^snippet "s"/);
+    expect(readFile("obsidian:\n  snippets:\n    ../s: { css: x }\n").errors[0].message).toMatch(/^snippet/);
   });
   it("core plugins with onlyWith count only while that plugin is loaded", () => {
     const s = { bases: true, templates: { enabled: false, onlyWith: "templater-obsidian" } };
@@ -171,11 +216,10 @@ describe("toJson", () => {
   });
 });
 
-describe("the bundled settings note", () => {
-  it("parses without errors, dated as asked, with a block per plugin and Obsidian's settings", () => {
-    const text = bundledNote("2030-01-02T03:04:05");
-    expect(text).toMatch(/^---\ntype: system\ncreated: 2030-01-02T03:04:05\n---\n/);
-    const n = readNote(text, parseYaml);
+describe("the bundled settings file", () => {
+  it("parses without errors, with an entry per plugin and Obsidian's settings, comments and all", () => {
+    expect(parseDocument(BUNDLED).errors).toEqual([]);
+    const n = readFile(BUNDLED);
     expect(n.errors).toEqual([]);
     const plugins = n.blocks.flatMap(b => (b.kind === "plugin" ? [b.id] : []));
     expect(plugins).toContain("editor-defaults-archit");
@@ -186,7 +230,11 @@ describe("the bundled settings note", () => {
       "core-plugins",
       "hotkeys",
       "property-types",
+      "snippets",
       "config:canvas",
     ]);
+    // rewriting an entry with what it holds changes nothing
+    const app = n.blocks[0];
+    expect(setEntry(BUNDLED, "obsidian", "app", app.settings)).toBe(BUNDLED);
   });
 });

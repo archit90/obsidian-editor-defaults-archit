@@ -3,17 +3,17 @@
 // page helpers below as window.__ed.
 import fs from "node:fs";
 import { assertSandboxVault, connect } from "./cdp.mjs";
-import { NOTES, PATHS, SETTINGS_NOTE, SETTINGS_TEXT, TYPES, WANT } from "./fixtures.mjs";
+import { NOTES, PATHS, SETTINGS_FILE, SETTINGS_TEXT, TYPES, WANT } from "./fixtures.mjs";
 
 export const sleep = ms => new Promise(r => setTimeout(r, ms));
 
-/** What the suite's settings note (fixtures.mjs) sets, as the cases check it. */
+/** What the suite's settings file (fixtures.mjs) sets, as the cases check it. */
 export const DEFAULTS = WANT;
 export const PLUGIN_ID = JSON.parse(fs.readFileSync(new URL("../manifest.json", import.meta.url), "utf8")).id;
 
 /** The page side (window.__ed), evaluated in Obsidian with the fixtures and defaults in `ctx`. */
 function page(ctx) {
-  const { NOTES, PATHS, TYPES, DEFAULTS, SETTINGS_NOTE, SETTINGS_TEXT, PLUGIN_ID } = ctx;
+  const { NOTES, PATHS, TYPES, DEFAULTS, SETTINGS_FILE, SETTINGS_TEXT, PLUGIN_ID } = ctx;
   const old = window.__ed;
   const sleep = ms => new Promise(r => setTimeout(r, ms));
   const E = (window.__ed = {
@@ -44,38 +44,53 @@ function page(ctx) {
     ed() {
       return app.plugins.plugins[PLUGIN_ID];
     },
-    /** The suite's settings note as it is now. */
+    /** The suite's settings file as it is now. */
     async note() {
-      const f = app.vault.getAbstractFileByPath(SETTINGS_NOTE);
+      const f = app.vault.getAbstractFileByPath(SETTINGS_FILE);
       return f ? app.vault.read(f) : null;
     },
+    /** Waits until the vault setup's queue is idle (what's queued now has run). */
+    async idle() {
+      await E.ed().setup.queue;
+      await E.sleep(50);
+      await E.ed().setup.queue;
+    },
+    /** Answers the reload dialog, if one is open, with the button `text`; whether one was. */
+    answerReload(text) {
+      for (const m of document.querySelectorAll(".modal"))
+        if (/Reload the settings file/.test(m.innerText)) {
+          [...m.querySelectorAll("button")].find(b => b.innerText === text)?.click();
+          return true;
+        }
+      return false;
+    },
     /**
-     * The settings note as the suite wrote it, applied: the plugin reads it (its setting), this device counts as set
-     * up (no first-run dialog), and the vault holds its values. Waits until the plugin is done.
+     * The settings file as the suite wrote it, reloaded: the plugin reads it (its setting) and the vault holds its
+     * values. What the reload wrote isn't left quiet for the next case. Waits until the plugin is done.
      */
     async resetNote() {
       const ed = E.ed();
-      if (ed.settings.setupNote !== SETTINGS_NOTE || !ed.settings.setupEnabled) {
-        ed.settings.setupNote = SETTINGS_NOTE;
+      if (ed.settings.settingsFile !== SETTINGS_FILE || !ed.settings.setupEnabled) {
+        ed.settings.settingsFile = SETTINGS_FILE;
         ed.settings.setupEnabled = true;
-        await ed.saveData(ed.settings);
+        await ed.saveSettings();
       }
-      app.saveLocalStorage("editor-defaults-archit:setup-applied", true);
-      await E.file(SETTINGS_NOTE, SETTINGS_TEXT);
+      // a reload dialog a case left open holds the setup's queue
+      E.answerReload("Cancel");
+      await E.idle();
+      await E.file(SETTINGS_FILE, SETTINGS_TEXT);
       await E.sleep(1300);
-      // a setup dialog still waiting (a fresh vault's first run, which this replaces) holds the setup's queue
       let done = false;
-      const run = ed.setup.run().then(() => (done = true));
+      const run = ed.setup.reload().then(() => (done = true));
       for (let i = 0; i < 600 && !done; i++) {
-        for (const m of document.querySelectorAll(".modal"))
-          if (/Set up this vault/.test(m.innerText))
-            [...m.querySelectorAll("button")].find(b => b.innerText === "Not now")?.click();
+        E.answerReload("Apply the settings only");
         await E.sleep(100);
       }
       await run;
       if (!done) throw new Error("the vault setup didn't finish");
-      await ed.setup.run();
+      ed.setup.quiet.clear();
       await E.sleep(400);
+      await E.idle();
       return 1;
     },
     /** The fixtures (fixtures.mjs) and the core plugins the cases use, whatever the vault: idempotent. */
@@ -86,8 +101,7 @@ function page(ctx) {
       await E.folder(PATHS.newNotes);
       const m = app.metadataTypeManager;
       for (const [k, t] of Object.entries(TYPES)) if (m.getAssignedWidget(k) !== t) await m.setType(k, t);
-      // after the types: setting one counts as a change by a person, which the note would take in
-      await E.sleep(3200);
+      await E.sleep(800);
       await E.resetNote();
       for (const id of ["canvas", "properties", "file-explorer"]) {
         const p = app.internalPlugins.plugins[id];
@@ -280,7 +294,7 @@ export async function setup(port = process.env.CDP_PORT) {
   const c = await connect(port || undefined);
   await assertSandboxVault(c);
   await c.ev(
-    `(${page.toString()})(${JSON.stringify({ NOTES, PATHS, TYPES, DEFAULTS, SETTINGS_NOTE, SETTINGS_TEXT, PLUGIN_ID })})`,
+    `(${page.toString()})(${JSON.stringify({ NOTES, PATHS, TYPES, DEFAULTS, SETTINGS_FILE, SETTINGS_TEXT, PLUGIN_ID })})`,
   );
   c.ev2 = body => c.ev(`(async()=>{const E=window.__ed; ${body}})()`);
   c.click = async (x, y) => {

@@ -69,8 +69,9 @@ export default class EditorDefaultsPlugin extends Plugin {
   /** Hotkey clashes already warned about this session ("other command|hotkey"). */
   private warnedClashes = new Set<string>();
   setup!: VaultSetup;
-  /** The settings note and on/off the setup last ran with: a change of either runs it again. */
+  /** The settings file and on/off the setup last ran with: a change of either reads it again. */
   private setupKey = "";
+  private tab: EditorDefaultsTab | null = null;
 
   override async onload() {
     // enabled while Obsidian runs: the open notes and Bases tabs already show Obsidian's own date fields
@@ -78,12 +79,14 @@ export default class EditorDefaultsPlugin extends Plugin {
     this.settings = parseSettings(await this.loadData());
     // at start, Obsidian loads plugins before it draws the workspace: every date field gets the patched widget
     this.patchDateWidgets();
-    this.addSettingTab(new EditorDefaultsTab(this.app, this));
+    this.tab = new EditorDefaultsTab(this.app, this);
+    this.addSettingTab(this.tab);
     this.setup = new VaultSetup({
       app: this.app,
       manifest: this.manifest,
-      notePath: () => this.settings.setupNote,
+      filePath: () => this.settings.settingsFile,
       enabled: () => this.settings.setupEnabled,
+      autoUpdate: () => this.settings.autoUpdate,
       ownDefaults: () => ({ ...DEFAULTS }),
       applyOwnSettings: all => this.applyOwnSettings(all),
       commandName: id => this.commandName(id),
@@ -92,6 +95,7 @@ export default class EditorDefaultsPlugin extends Plugin {
       checked: key => {
         if (key === "hotkeys") this.warnHotkeyClashes();
       },
+      statusChanged: () => this.tab?.showStatus(),
     });
     this.setupKey = this.currentSetupKey();
     this.addCommands();
@@ -129,17 +133,15 @@ export default class EditorDefaultsPlugin extends Plugin {
   }
 
   private currentSetupKey() {
-    return `${this.settings.setupEnabled}|${this.settings.setupNote}`;
+    return `${this.settings.setupEnabled}|${this.settings.settingsFile}`;
   }
 
-  /** The settings note's path or the setup's on/off changed since it last ran: run it with them. */
+  /** The settings file's path or the setup's on/off changed since it last ran: read the file again. */
   private async runSetupIfMoved() {
     const key = this.currentSetupKey();
     if (key === this.setupKey) return;
     this.setupKey = key;
-    this.setup.forgetNote();
-    await this.setup.bootstrap();
-    await this.setup.run();
+    await this.setup.moved();
   }
 
   /** The "Dates in properties" setting changed: redraw the date fields of open notes and Bases. */
@@ -148,12 +150,12 @@ export default class EditorDefaultsPlugin extends Plugin {
     this.rerenderDateFields();
   }
 
-  /** The settings note's block for this plugin: its settings, as data.json holds them. */
+  /** The settings file's entry for this plugin: its settings, as data.json holds them. */
   private async applyOwnSettings(all: JsonObject) {
-    // which note to read, and whether to, stay this device's (OWN_LOCAL)
+    // which file to read, and whether to, stay this device's (OWN_LOCAL)
     const next = {
       ...parseSettings(all),
-      setupNote: this.settings.setupNote,
+      settingsFile: this.settings.settingsFile,
       setupEnabled: this.settings.setupEnabled,
     };
     const before = this.settings;
@@ -162,21 +164,24 @@ export default class EditorDefaultsPlugin extends Plugin {
     if (before.isoDates !== next.isoDates) this.rerenderDateFields();
   }
 
-  async openSetupNote() {
-    const f = this.app.vault.getAbstractFileByPath(this.settings.setupNote);
-    if (f instanceof TFile) await this.app.workspace.getLeaf(true).openFile(f);
-    else new Notice(`Editor Defaults (Archit): there is no note at ${this.settings.setupNote}.`);
+  /** Opens the settings file in the system's app for YAML (Obsidian has no editor for it). */
+  openSettingsFile() {
+    const path = this.settings.settingsFile;
+    if (!(this.app.vault.getAbstractFileByPath(path) instanceof TFile))
+      new Notice(`Editor Defaults (Archit): there is no file at ${path}.`);
+    else if (typeof this.app.openWithDefaultApp === "function") this.app.openWithDefaultApp(path);
+    else new Notice(`Editor Defaults (Archit): open ${path} in another app to edit it.`);
   }
 
   private addCommands() {
     this.addCommand({
-      id: "apply-settings-note",
-      name: "Apply the settings note now",
-      callback: () => void this.setup.run(true).then(() => this.warnHotkeyClashes()),
+      id: "reload-settings-file",
+      name: "Reload from the settings file",
+      callback: () => void this.setup.reload().then(() => this.warnHotkeyClashes()),
     });
     this.addCommand({
       id: "show-differences",
-      name: "Show what differs from the settings note",
+      name: "Show what differs from the settings file",
       callback: () =>
         void this.setup.plan().then(p => {
           const lines = [
@@ -186,24 +191,30 @@ export default class EditorDefaultsPlugin extends Plugin {
           ];
           new Notice(
             lines.length
-              ? `Editor Defaults (Archit): the vault differs from the settings note in:\n${lines.join("\n")}`
-              : "Editor Defaults (Archit): the vault matches the settings note.",
+              ? `Editor Defaults (Archit): the vault differs from the settings file in:\n${lines.join("\n")}`
+              : "Editor Defaults (Archit): the vault matches the settings file.",
             lines.length ? 15000 : 4000,
           );
         }),
     });
     this.addCommand({
-      id: "update-settings-note",
-      name: "Update the settings note from this vault",
-      callback: () =>
-        void this.setup
-          .updateNoteFromVault()
-          .then(() => new Notice("Editor Defaults (Archit) updated the settings note.")),
+      id: "update-settings-file",
+      name: "Update the settings file from this vault",
+      callback: () => void this.setup.updateFileFromVault(),
     });
     this.addCommand({
-      id: "open-settings-note",
-      name: "Open the settings note",
-      callback: () => void this.openSetupNote(),
+      id: "update-community-plugins",
+      name: "Update community plugins now",
+      callback: () => void this.setup.updateCommunity(true).catch(logError("could not update the community plugins")),
+    });
+    this.addCommand({
+      id: "open-settings-file",
+      name: "Open the settings file",
+      checkCallback: checking => {
+        if (Platform.isMobile) return false;
+        if (!checking) this.openSettingsFile();
+        return true;
+      },
     });
   }
 
@@ -213,7 +224,7 @@ export default class EditorDefaultsPlugin extends Plugin {
   }
 
   /**
-   * Warns (once per clash per session) when another command has one of the hotkeys the settings note sets: Obsidian
+   * Warns (once per clash per session) when another command has one of the hotkeys the settings file sets: Obsidian
    * runs only one of them. The other command's hotkey is left alone. A hotkey whose command doesn't exist (its
    * plugin isn't installed) clashes with nothing.
    */
@@ -221,7 +232,7 @@ export default class EditorDefaultsPlugin extends Plugin {
     const hm = this.app.hotkeyManager;
     if (this.unloaded || !hm) return;
     const wanted: Record<string, Hotkey[]> = {};
-    for (const [id, keys] of Object.entries(this.setup.noteHotkeys()))
+    for (const [id, keys] of Object.entries(this.setup.fileHotkeys()))
       wanted[id] = keys.flatMap(k => {
         const h = parseHotkey(k);
         return h ? [h] : [];

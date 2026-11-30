@@ -7,21 +7,23 @@ describe("parseSettings (data.json)", () => {
   });
   it("takes the saved values over the defaults (an older data.json with fewer keys)", () => {
     expect(parseSettings({ stripAlias: false })).toEqual({ ...DEFAULTS, stripAlias: false });
-    expect(parseSettings({ setupNote: "x/Setup.md", isoDates: false })).toEqual({
+    expect(DEFAULTS.autoUpdate).toBe(true);
+    expect(parseSettings({ autoUpdate: false }).autoUpdate).toBe(false);
+    expect(parseSettings({ settingsFile: "x/setup.yaml", isoDates: false })).toEqual({
       ...DEFAULTS,
-      setupNote: "x/Setup.md",
+      settingsFile: "x/setup.yaml",
       isoDates: false,
     });
   });
   it("ignores unknown keys and values of the wrong type", () => {
-    expect(parseSettings({ stripAlias: "no", setupNote: 5, other: true })).toEqual(DEFAULTS);
-    // an older version's settings (the enforce toggles) are ignored
+    expect(parseSettings({ stripAlias: "no", settingsFile: 5, other: true })).toEqual(DEFAULTS);
+    // an older version's settings (the enforce toggles, the settings note) are ignored
     expect(parseSettings({ forceTrash: false, attachmentFolder: "u" })).toEqual(DEFAULTS);
-    // an earlier build's default (in _s/) moves to the vault root
-    expect(DEFAULTS.setupNote).toBe("Vault settings.md");
-    expect(parseSettings({ setupNote: "_s/Vault settings.md" }).setupNote).toBe("Vault settings.md");
-    // a note path must be a markdown file
-    expect(parseSettings({ setupNote: "x/Setup" }).setupNote).toBe(DEFAULTS.setupNote);
+    expect(parseSettings({ setupNote: "x/Setup.md" })).toEqual(DEFAULTS);
+    expect(DEFAULTS.settingsFile).toBe("vault-settings.yml");
+    // the file must be YAML, inside the vault
+    for (const bad of ["x/Setup.md", "x/setup", "/etc/x.yml", "../x.yml"])
+      expect(parseSettings({ settingsFile: bad }).settingsFile).toBe(DEFAULTS.settingsFile);
   });
 });
 

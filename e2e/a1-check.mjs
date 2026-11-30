@@ -1,9 +1,11 @@
 // The checks of e2e/restart.sh, against the sandbox Obsidian that just started (CDP_PORT, default sandbox 2's):
 //   node e2e/a1-check.mjs prepare   opens what a restart must bring back: a Bases tab, then a date note (the active tab)
 //   node e2e/a1-check.mjs <case>    checks, printing PASS/FAIL <case> (exit 1 on FAIL):
-//     - every default (src/defaults.json, for the plugins enabled there) is in app.json, core-plugins.json and
-//       hotkeys.json on disk;
+//     - every value of the suite's settings file (fixtures.mjs) is in app.json, core-plugins.json and hotkeys.json
+//       on disk;
 //     - the load was silent: no notice from Editor Defaults (Archit);
+//     - with `--reload <text>`: the load applied nothing (the disk still drifted) and showed one notice matching
+//       <text> with a "Reload from file" button, instead of being silent; the button is clicked, then the disk checked;
 //     - no console error from it since the page loaded (Runtime.enable replays the messages logged before);
 //     - with `--restored`: the date note restored as the active tab shows ISO date fields, and the Bases tab restored
 //       in the background is still deferred (the plugin no longer rebuilds Bases tabs at start), then ISO once shown.
@@ -12,7 +14,10 @@ import path from "node:path";
 import { assertSandboxVault, connect } from "./cdp.mjs";
 import { PATHS, WANT } from "./fixtures.mjs";
 
-const [what, flag] = process.argv.slice(2);
+const argv = process.argv.slice(2);
+const what = argv[0];
+const flag = argv.includes("--restored") ? "--restored" : null;
+const reloadText = argv.includes("--reload") ? new RegExp(argv[argv.indexOf("--reload") + 1]) : null;
 const D = WANT;
 const A1_NOTE = `${PATHS.tabFolder}a1.md`;
 const A1_BASE = `${PATHS.tabFolder}a1.base`;
@@ -54,33 +59,45 @@ if (what === "prepare") {
   process.exit(0);
 }
 
-// a fresh vault: the first load asks once (this device hasn't been set up from the note); Apply the note
-let dialog = null;
-if (flag === "--dialog") {
-  for (let i = 0; i < 40 && !dialog; i++) {
-    dialog = await ev(
-      `const m=[...document.querySelectorAll(".modal")].find(m=>/Set up this vault/.test(m.innerText)); if(!m) return null; const t=m.innerText; [...m.querySelectorAll("button")].find(b=>b.innerText==="Apply the note")?.click(); return t`,
-    );
-    if (!dialog) await new Promise(r => setTimeout(r, 250));
-  }
-  await new Promise(r => setTimeout(r, 2500));
-}
 const read = f => {
   const p = path.join(vault, ".obsidian", f);
   return fs.existsSync(p) ? JSON.parse(fs.readFileSync(p, "utf8")) : {};
 };
-const [appJson, core, hotkeys] = ["app.json", "core-plugins.json", "hotkeys.json"].map(read);
 const loaded = await ev(`return Object.keys(app.plugins.plugins)`);
 const wantCore = D.corePlugins.filter(r => !r.onlyWith || loaded.includes(r.onlyWith.id));
-const disk = {
-  link: appJson.newLinkFormat === D.config.newLinkFormat,
-  trash: appJson.trashOption === D.config.trashOption,
-  att: appJson.attachmentFolderPath === D.attachmentFolder,
-  core: wantCore.every(r => core[r.id] === r.enabled),
-  hotkeys: D.hotkeys.every(h => JSON.stringify(hotkeys[h.command]) === JSON.stringify(h.keys)),
+const diskState = () => {
+  const [appJson, core, hotkeys] = ["app.json", "core-plugins.json", "hotkeys.json"].map(read);
+  return {
+    link: appJson.newLinkFormat === D.config.newLinkFormat,
+    trash: appJson.trashOption === D.config.trashOption,
+    att: appJson.attachmentFolderPath === D.attachmentFolder,
+    core: wantCore.every(r => core[r.id] === r.enabled),
+    hotkeys: D.hotkeys.every(h => JSON.stringify(hotkeys[h.command]) === JSON.stringify(h.keys)),
+  };
 };
-const notices = await ev(`return [...document.querySelectorAll(".notice")].map(n => n.textContent)`);
-const loud = notices.filter(n => /Editor Defaults/.test(n));
+const noticeTexts = () => ev(`return [...document.querySelectorAll(".notice")].map(n => n.textContent)`);
+// the file waits for a reload: nothing applied at load, one notice offering it; then its button is clicked
+let offered = null;
+let before = null;
+if (reloadText) {
+  for (let i = 0; i < 40 && !offered; i++) {
+    offered = (await noticeTexts()).filter(n => reloadText.test(n) && /Reload from file/.test(n));
+    if (!offered.length) {
+      offered = null;
+      await new Promise(r => setTimeout(r, 250));
+    }
+  }
+  before = diskState();
+  await ev(`[...document.querySelectorAll(".notice .editor-defaults-reload")].pop()?.click(); return 1`);
+  await new Promise(r => setTimeout(r, 3000));
+}
+const disk = diskState();
+const notices = await noticeTexts();
+// with --reload: the offer, and the one saying what the reload applied, are expected
+const loud = notices.filter(
+  n =>
+    /Editor Defaults/.test(n) && !(reloadText && (reloadText.test(n) || /Editor Defaults \(Archit\) applied /.test(n))),
+);
 // from this plugin: its log prefix, or a stack through its code (the sandbox's path has the repo's name in it)
 const mine = errors.filter(e => /\[editor-defaults\]|plugin:editor-defaults-archit/.test(e));
 let restored = null;
@@ -108,10 +125,10 @@ const pass =
   loud.length === 0 &&
   mine.length === 0 &&
   okRestored &&
-  (flag !== "--dialog" || /Deleted files/.test(dialog ?? ""));
+  (!reloadText || (offered?.length === 1 && before && !Object.values(before).every(Boolean)));
 console.log(
   `${pass ? "PASS" : "FAIL"} ${what}`,
-  JSON.stringify({ disk, notices: loud, errors: mine, restored, dialog: dialog?.slice(0, 200) ?? null }),
+  JSON.stringify({ disk, notices: loud, errors: mine, restored, offered, before }),
 );
 if (errors.length > mine.length)
   console.log(

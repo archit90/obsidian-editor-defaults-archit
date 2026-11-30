@@ -1,37 +1,40 @@
-// The settings note's blocks, checked and typed: what the vault setup applies. Pure: YAML parsing is passed in
-// (Obsidian's parseYaml in the plugin, the `yaml` package in unit tests).
+// The settings file's entries, checked and typed: what the vault setup applies. Pure.
 import { normalHotkeys } from "./hotkeys";
-import { findBlocks, NoteBlock } from "./note";
-import { isObject, JsonObject, toJson } from "./json";
+import { EntryAt, readEntries, Section } from "./file";
+import { isObject, Json, JsonObject, toJson } from "./json";
 
 export type Only = "desktop" | "mobile";
 export type PluginState = "enabled" | "disabled" | "uninstalled";
 export type Source = { type: "community" } | { type: "github"; repo: string };
 
 interface Base {
-  /** The block in the note (where it is, its heading). */
-  at: NoteBlock;
-  only?: Only;
+  /** Where the entry is in the file. */
+  at: EntryAt;
   settings: JsonObject;
 }
 
-/** `plugin: <id>`: a community plugin, where it comes from, whether it's on, and its settings. */
+/** `plugins: <id>:`: a community plugin, where it comes from, whether it's on, and its settings. */
 export interface PluginBlock extends Base {
   kind: "plugin";
+  /** Only on desktop or only on mobile (a plugin that runs on one of them). */
+  only?: Only;
   id: string;
   source: Source;
   state: PluginState;
   /** A pinned release; otherwise the latest. */
   version?: string;
-  /** Top-level settings keys never taken from the plugin into the note. */
+  /** Top-level settings keys never taken from the plugin into the settings file. */
   ignore: string[];
 }
 
-/** The Obsidian settings a block can hold: app.json and appearance.json, core plugins, hotkeys, property types. */
-export const OBSIDIAN_TARGETS = ["app", "core-plugins", "hotkeys", "property-types"] as const;
+/**
+ * The Obsidian settings an entry can hold: app.json and appearance.json, core plugins, hotkeys, property types, and
+ * the CSS snippets (their files and whether each is on).
+ */
+export const OBSIDIAN_TARGETS = ["app", "core-plugins", "hotkeys", "property-types", "snippets"] as const;
 export type ObsidianTarget = (typeof OBSIDIAN_TARGETS)[number];
 
-/** `obsidian: app | core-plugins | hotkeys | property-types`, or `obsidian: <name>` for `.obsidian/<name>.json`. */
+/** `obsidian: app | core-plugins | hotkeys | property-types | snippets:`, or `<name>:` for `.obsidian/<name>.json`. */
 export interface ObsidianBlock extends Base {
   kind: "obsidian";
   target: ObsidianTarget | `config:${string}`;
@@ -40,7 +43,7 @@ export interface ObsidianBlock extends Base {
 export type Block = PluginBlock | ObsidianBlock;
 
 export interface BlockError {
-  at: NoteBlock;
+  at: EntryAt;
   message: string;
 }
 
@@ -71,8 +74,12 @@ export function isReservedConfig(name: string): boolean {
 
 const ID = /^[a-z0-9][a-z0-9._-]*$/i;
 const REPO = /^[\w.-]+\/[\w.-]+$/;
+/** What a plugin's entry can say ("plugin" is its key in the file). */
+const PLUGIN_KEYS = ["plugin", "source", "state", "version", "ignore", "only", "settings"];
+/** A snippet's file name without .css: no folder, not hidden. */
+const SNIPPET = /^[^/\\.][^/\\]*$/;
 
-/** The key of the thing a block sets ("plugin:dataview", "app", "config:canvas"): two blocks can't share one. */
+/** The key of the thing an entry sets ("plugin:dataview", "app", "config:canvas"). */
 export function blockKey(b: Block): string {
   return b.kind === "plugin" ? `plugin:${b.id}` : b.target;
 }
@@ -96,27 +103,51 @@ function checkHotkeys(settings: JsonObject): string | null {
   return null;
 }
 
+function checkSnippets(settings: JsonObject): string | null {
+  for (const [name, v] of Object.entries(settings))
+    if (
+      !SNIPPET.test(name) ||
+      !isObject(v) ||
+      typeof v.css !== "string" ||
+      (v.enabled !== undefined && typeof v.enabled !== "boolean")
+    )
+      return `snippet "${name}": { enabled: true/false, css: | <its CSS> } (the name of a .css file in snippets/)`;
+  return null;
+}
+
 function checkTypes(settings: JsonObject): string | null {
   for (const [name, v] of Object.entries(settings))
     if (typeof v !== "string" || !v) return `property "${name}": a type such as text, date, datetime, multitext`;
   return null;
 }
 
-/** One block's parsed YAML as a Block, or the reason it isn't one. */
-export function parseBlock(value: unknown, at: NoteBlock): Block | BlockError {
+/** One entry of the file as a Block, or the reason it isn't one. */
+export function parseEntry(section: Section, key: string, value: Json, at: EntryAt): Block | BlockError {
   const fail = (message: string): BlockError => ({ at, message });
-  if (!isObject(toJson(value))) return fail("the block must be a YAML mapping (key: value lines)");
+  if (section === "obsidian") {
+    if (!isObject(value)) return fail(`${key}: must be a mapping (key: value lines)`);
+    return parseBlock({ obsidian: key, settings: value }, at);
+  }
+  if (!isObject(value)) return fail(`${key}: must be a mapping (source:, settings: …)`);
+  return parseBlock({ ...value, plugin: key }, at);
+}
+
+/** One entry, in the form `{ plugin: <id>, … }` or `{ obsidian: <what>, settings }`, as a Block. */
+function parseBlock(value: unknown, at: EntryAt): Block | BlockError {
+  const fail = (message: string): BlockError => ({ at, message });
   const v = toJson(value);
-  if (!isObject(v)) return fail("the block must be a YAML mapping");
+  if (!isObject(v)) return fail("must be a YAML mapping (key: value lines)");
   const settings = v.settings ?? {};
   if (!isObject(settings)) return fail("settings: must be a mapping (key: value lines)");
-  let only: Only | undefined;
-  if (v.only !== undefined) {
-    if (v.only !== "desktop" && v.only !== "mobile") return fail("only: desktop or mobile");
-    only = v.only;
-  }
   if (typeof v.plugin === "string") {
-    if (!ID.test(v.plugin)) return fail(`plugin: "${v.plugin}" isn't a plugin id`);
+    if (!ID.test(v.plugin)) return fail(`"${v.plugin}" isn't a plugin id`);
+    const unknown = Object.keys(v).find(k => !PLUGIN_KEYS.includes(k));
+    if (unknown) return fail(`${unknown}: a plugin has ${PLUGIN_KEYS.slice(1).join(", ")}`);
+    let only: Only | undefined;
+    if (v.only !== undefined) {
+      if (v.only !== "desktop" && v.only !== "mobile") return fail("only: desktop or mobile");
+      only = v.only;
+    }
     let source: Source = { type: "community" };
     if (v.source !== undefined && v.source !== "community") {
       const m = typeof v.source === "string" ? /^github:(.+)$/.exec(v.source) : null;
@@ -155,47 +186,32 @@ export function parseBlock(value: unknown, at: NoteBlock): Block | BlockError {
             ? checkHotkeys(settings)
             : target === "property-types"
               ? checkTypes(settings)
-              : null;
+              : target === "snippets"
+                ? checkSnippets(settings)
+                : null;
       if (err) return fail(err);
     } else if (ID.test(name) && !isReservedConfig(name)) target = `config:${name}`;
-    else return fail(`obsidian: ${OBSIDIAN_TARGETS.join(", ")}, or the name of a config file (canvas…)`);
-    return { kind: "obsidian", target, at, ...(only ? { only } : {}), settings };
+    else return fail(`${OBSIDIAN_TARGETS.join(", ")}, or the name of a config file (canvas…)`);
+    return { kind: "obsidian", target, at, settings };
   }
-  return fail("a block starts with plugin: <id> or obsidian: <what>");
+  return fail("not an entry");
 }
 
-/** Every block of the note, checked. A block that doesn't parse, or sets what an earlier one set, is an error. */
-export function readNote(text: string, parseYaml: (yaml: string) => unknown): Note {
+/** Every entry of the file, checked. An entry that isn't right is an error; the others are used. */
+export function readFile(text: string): Note {
   const blocks: Block[] = [];
-  const errors: BlockError[] = [];
-  const seen = new Set<string>();
-  for (const at of findBlocks(text)) {
-    let value: unknown;
-    try {
-      value = parseYaml(at.yaml);
-    } catch (e) {
-      errors.push({ at, message: `YAML: ${e instanceof Error ? e.message.split("\n")[0] : String(e)}` });
-      continue;
-    }
-    const b = parseBlock(value, at);
-    if (!("kind" in b)) {
-      errors.push(b);
-      continue;
-    }
-    const key = blockKey(b);
-    if (seen.has(key)) {
-      errors.push({ at, message: `${key.replace(/^config:/, "")} is set by an earlier block already` });
-      continue;
-    }
-    seen.add(key);
-    blocks.push(b);
+  const { entries, errors } = readEntries(text);
+  for (const e of entries) {
+    const b = parseEntry(e.section, e.key, e.value, e.at);
+    if ("kind" in b) blocks.push(b);
+    else errors.push(b);
   }
   return { blocks, errors };
 }
 
-/** Whether a block applies on this device. */
+/** Whether an entry applies on this device. */
 export function appliesHere(b: Block, isMobile: boolean): boolean {
-  return !b.only || (b.only === "mobile") === isMobile;
+  return b.kind !== "plugin" || !b.only || (b.only === "mobile") === isMobile;
 }
 
 /** The core plugins to keep on or off now: a rule with onlyWith counts only while that plugin is loaded. */
@@ -211,17 +227,24 @@ export function wantedCorePlugins(settings: JsonObject, isLoaded: (id: string) =
   return out;
 }
 
-/** The YAML object a block is written back as, with new settings (key order: what, where from, state, settings). */
-export function blockValue(b: Block, settings: JsonObject): JsonObject {
+/** Where an entry goes in the file: its section and key. */
+export function entryPlace(key: string): { section: Section; name: string } {
+  if (key.startsWith("plugin:")) return { section: "plugins", name: key.slice(7) };
+  return { section: "obsidian", name: key.replace(/^config:/, "") };
+}
+
+/**
+ * The value an entry is written as, with new settings: a plugin's where-from, state and settings (key order:
+ * source, state, version, ignore, only, settings; `settings` left out when empty), Obsidian's the settings alone.
+ */
+export function entryValue(b: Block, settings: JsonObject): JsonObject {
+  if (b.kind !== "plugin") return settings;
   const out: JsonObject = {};
-  if (b.kind === "plugin") {
-    out.plugin = b.id;
-    out.source = b.source.type === "github" ? `github:${b.source.repo}` : "community";
-    if (b.state !== "enabled") out.state = b.state;
-    if (b.version) out.version = b.version;
-    if (b.ignore.length) out.ignore = b.ignore;
-  } else out.obsidian = b.target.replace(/^config:/, "");
+  out.source = b.source.type === "github" ? `github:${b.source.repo}` : "community";
+  if (b.state !== "enabled") out.state = b.state;
+  if (b.version) out.version = b.version;
+  if (b.ignore.length) out.ignore = b.ignore;
   if (b.only) out.only = b.only;
-  out.settings = settings;
+  if (Object.keys(settings).length) out.settings = settings;
   return out;
 }

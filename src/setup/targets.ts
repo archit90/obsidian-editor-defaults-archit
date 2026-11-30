@@ -50,7 +50,10 @@ const APP_NAMES: Record<string, string> = {
   newFileFolderPath: "Folder to create new notes in",
 };
 
-/** app.json and appearance.json (Obsidian holds them as one config). */
+/** Held by the snippets entry, not the app one: which CSS snippets are on. */
+const SNIPPETS_KEY = "enabledCssSnippets";
+
+/** app.json and appearance.json (Obsidian holds them as one config), but the snippets on (the snippets entry). */
 export function appTarget(app: App): Target {
   const vault = app.vault;
   /** A key's default: what getConfig gives while the key isn't set (read without any event or save). */
@@ -71,9 +74,11 @@ export function appTarget(app: App): Target {
     name: p => `"${APP_NAMES[p] ?? p}"`,
     read: () => {
       const v = toJson(vault.config ?? {});
-      return Promise.resolve(isObject(v) ? v : {});
+      const out = isObject(v) ? v : {};
+      delete out[SNIPPETS_KEY];
+      return Promise.resolve(out);
     },
-    wanted: s => s,
+    wanted: s => Object.fromEntries(Object.entries(s).filter(([k]) => k !== SNIPPETS_KEY)),
     defaults: path => {
       const [k, ...rest] = path.split(".");
       let v = defaultOf(k);
@@ -84,7 +89,10 @@ export function appTarget(app: App): Target {
       for (const k of top(paths)) {
         const v = values[k];
         const now = toJson(vault.getConfig?.(k));
-        vault.setConfig?.(k, isObject(v) && isObject(now) ? merged(now, v) : v);
+        // the theme through Obsidian's theme manager, which loads it (setConfig alone only saves the name)
+        if (k === "cssTheme" && typeof v === "string" && typeof app.customCss?.setTheme === "function")
+          app.customCss.setTheme(v);
+        else vault.setConfig?.(k, isObject(v) && isObject(now) ? merged(now, v) : v);
       }
       return Promise.resolve();
     },
@@ -175,6 +183,75 @@ export function propertyTypesTarget(app: App): Target {
       for (const name of top(paths)) {
         const w = values[name];
         if (typeof w === "string") await mtm?.setType?.(name, w);
+      }
+    },
+  };
+}
+
+/**
+ * The CSS snippets: each `.obsidian/snippets/<name>.css` as `<name>: { enabled, css }`. A snippet is written as a
+ * file and turned on or off through Obsidian's theme manager, which loads it at once. A snippet the file doesn't
+ * list is left alone.
+ */
+export function snippetsTarget(app: App): Target {
+  const css = () => app.customCss;
+  const folder = () => css()?.getSnippetsFolder?.() ?? `${app.vault.configDir}/snippets`;
+  const enabled = (): Set<string> => {
+    const live = css()?.enabledSnippets;
+    if (live instanceof Set) return live;
+    const v = app.vault.getConfig?.(SNIPPETS_KEY);
+    return new Set(Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : []);
+  };
+  return {
+    key: "snippets",
+    name: p => `the CSS snippet ${p.split(".")[0]}`,
+    read: async () => {
+      const out: JsonObject = {};
+      const adapter = app.vault.adapter;
+      try {
+        if (!(await adapter.exists(folder()))) return out;
+        const on = enabled();
+        for (const f of (await adapter.list(folder())).files) {
+          const file = f.slice(f.lastIndexOf("/") + 1);
+          if (file.startsWith(".") || !file.toLowerCase().endsWith(".css")) continue;
+          const name = file.slice(0, -4);
+          out[name] = { enabled: on.has(name), css: await adapter.read(f) };
+        }
+      } catch (e) {
+        console.error("[editor-defaults] could not read the CSS snippets", e);
+      }
+      return out;
+    },
+    wanted: s =>
+      Object.fromEntries(
+        Object.entries(s).flatMap(([name, v]) =>
+          isObject(v) && typeof v.css === "string" ? [[name, { enabled: v.enabled === true, css: v.css }]] : [],
+        ),
+      ),
+    write: async (values, paths) => {
+      const adapter = app.vault.adapter;
+      const names = top(paths);
+      const files = names.filter(n => paths.includes(n) || paths.includes(`${n}.css`));
+      for (const name of files) {
+        const v = values[name];
+        if (!isObject(v) || typeof v.css !== "string") continue;
+        if (!(await adapter.exists(folder()))) await adapter.mkdir(folder());
+        await adapter.write(`${folder()}/${name}.css`, v.css);
+      }
+      // the theme manager's list of snippets first, so one just written can be turned on
+      if (files.length) await css()?.readSnippets?.(true);
+      for (const name of names) {
+        const v = values[name];
+        if (!isObject(v)) continue;
+        const on = v.enabled === true;
+        if (enabled().has(name) === on) continue;
+        if (typeof css()?.setCssEnabledStatus === "function") css()?.setCssEnabledStatus?.(name, on);
+        else {
+          const list = new Set(enabled());
+          if (on) list.add(name);
+          else list.delete(name);
+          app.vault.setConfig?.(SNIPPETS_KEY, [...list]);
+        }
       }
     },
   };

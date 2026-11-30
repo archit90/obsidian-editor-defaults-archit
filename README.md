@@ -6,31 +6,38 @@
 
 It does two things.
 
-**It sets up the vault from a settings note** (`Vault settings.md` at the vault root): which plugins the vault has, where each comes
-from, whether it's on, and every setting that differs from its default (Obsidian's, the core plugins', the hotkeys,
-the property types and each plugin's), with the reasons written around them. The values are in fenced blocks:
+**It keeps the vault's setup in a settings file** (`vault-settings.yml` at the vault root): which plugins the vault
+has, where each comes from, whether it's on, and every setting that differs from its default (Obsidian's, the core
+plugins', the hotkeys, the property types, the CSS snippets and each plugin's), with the reasons in comments:
 
-````markdown
-## Templater
+```yaml
+obsidian:
+  # Attachments go to u/.
+  app:
+    attachmentFolderPath: u
+  snippets:
+    wide-tables:
+      enabled: true
+      css: |
+        .markdown-rendered table { width: 100%; }
 
-Templates live in `_t/`.
-
-```vault-settings
-plugin: templater-obsidian
-source: community
-settings:
-  templates_folder: _t
+plugins:
+  # Templates live in _t/.
+  templater-obsidian:
+    source: community
+    settings:
+      templates_folder: _t
 ```
-````
 
-- At start and whenever the note changes, its values are applied.
-- A plugin the note lists that isn't installed is installed from its release after one click (and a GitHub one is
-  added to BRAT, which keeps it updated).
-- A change you make in Settings is written into the note, dated; a setting set back to its default leaves the note.
-  Any other change (a synced file, another plugin) is put back.
-- A new device asks once whether to apply the note or take this vault's values into it.
-- No note yet? The plugin creates its default one (my setup, bundled in the plugin) and asks before applying it:
-  apply it, or take this vault's values into it.
+- **The file always matches the vault.** Every change (in Settings, by another plugin, through sync) is written
+  into it at once; a setting set back to its default leaves it. Comments are kept.
+- **Changed outside Obsidian** (sync, git, an editor), the file waits: the plugin's settings say so, and **Reload
+  from file** applies all of it to the vault: settings, snippets, plugins turned on or off. A plugin the file lists
+  that isn't installed is installed from its release after one click (a GitHub one through BRAT, which keeps it
+  updated); community plugins are kept at their latest release.
+- **Update file from vault** does the opposite: the file takes this vault's plugins and settings.
+- No file yet? The plugin makes its default one (my setup, bundled in the plugin); nothing is applied until you
+  reload it.
 
 **And three editor behaviours** (each can be turned off):
 
@@ -38,13 +45,14 @@ settings:
 - Heading and block links get the path from the vault root too, while links use absolute paths.
 - Date properties show and take `YYYY-MM-DD` (and `YYYY-MM-DD HH:mm:ss`) instead of the system's locale format.
 
-`SPEC.md` has the details: the block kinds, the rules, the limits.
+`SPEC.md` has the details: the entries, the rules, the limits.
 
 ## Sample vault
 
 `sample-vaults/sample-vault.zip` is a new vault of my note system, with one sample note of each kind and only this
 plugin installed. Unzip it and open "Sample vault" in Obsidian: after you trust its plugins, this plugin writes its
-`Vault settings.md`, offers to install the other plugins and applies their settings.
+`vault-settings.yml`; "Reload from file" in its notice (or its settings) installs the other plugins and applies
+their settings.
 
 ## Install with BRAT
 

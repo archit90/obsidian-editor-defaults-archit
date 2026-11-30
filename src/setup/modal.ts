@@ -1,23 +1,19 @@
-// The one dialog of the vault setup: plugins to install or remove (and, the first time on a device, the values
-// the vault holds differently), with Apply / Update the note from this vault / Not now.
+// The one dialog of the vault setup: before "Reload from file" installs or removes plugins, it asks. Apply and
+// install / Apply the settings only / Cancel.
 import { App, Modal, Setting } from "obsidian";
 
-export type SetupChoice = "apply" | "adopt" | "later";
+export type SetupChoice = "apply" | "values" | "cancel";
 
 export interface SetupAsk {
   install: string[];
   uninstall: string[];
-  /** Values that differ (the first run on this device only). */
-  differences: string[];
-  notePath: string;
-  /** Offer "Update the note from this vault" (the first run on this device). */
-  canAdopt: boolean;
+  filePath: string;
 }
 
 const MAX_LISTED = 12;
 
 export class SetupModal extends Modal {
-  private choice: SetupChoice = "later";
+  private choice: SetupChoice = "cancel";
   private done: ((c: SetupChoice) => void) | null = null;
 
   constructor(
@@ -27,7 +23,7 @@ export class SetupModal extends Modal {
     super(app);
   }
 
-  /** Opens the dialog; resolves with the choice ("later" when it's closed some other way). */
+  /** Opens the dialog; resolves with the choice ("cancel" when it's closed some other way). */
   choose(): Promise<SetupChoice> {
     return new Promise(resolve => {
       this.done = resolve;
@@ -37,8 +33,8 @@ export class SetupModal extends Modal {
 
   override onOpen() {
     const { contentEl, ask } = this;
-    this.setTitle("Set up this vault from its settings note");
-    contentEl.createEl("p", { text: `Editor Defaults (Archit) read ${ask.notePath}.` });
+    this.setTitle("Reload the settings file");
+    contentEl.createEl("p", { text: `Applying ${ask.filePath} to this vault also changes its plugins.` });
     const section = (title: string, items: string[]) => {
       if (!items.length) return;
       contentEl.createEl("p", { text: title });
@@ -48,17 +44,18 @@ export class SetupModal extends Modal {
     };
     section("Plugins to install (from their GitHub releases):", ask.install);
     section("Plugins to remove:", ask.uninstall);
-    section("Settings this vault holds differently from the note:", ask.differences);
-    const buttons = new Setting(contentEl);
-    buttons.addButton(b =>
-      b
-        .setButtonText(ask.install.length || ask.uninstall.length ? "Apply and install" : "Apply the note")
-        .setCta()
-        .onClick(() => this.pick("apply")),
-    );
-    if (ask.canAdopt)
-      buttons.addButton(b => b.setButtonText("Update the note from this vault").onClick(() => this.pick("adopt")));
-    buttons.addButton(b => b.setButtonText("Not now").onClick(() => this.pick("later")));
+    const both = ask.install.length && ask.uninstall.length;
+    new Setting(contentEl)
+      .addButton(b =>
+        b
+          .setButtonText(
+            both ? "Apply, install and remove" : ask.install.length ? "Apply and install" : "Apply and remove",
+          )
+          .setCta()
+          .onClick(() => this.pick("apply")),
+      )
+      .addButton(b => b.setButtonText("Apply the settings only").onClick(() => this.pick("values")))
+      .addButton(b => b.setButtonText("Cancel").onClick(() => this.pick("cancel")));
   }
 
   private pick(c: SetupChoice) {

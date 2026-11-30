@@ -48,7 +48,7 @@ declare module "obsidian" {
       enablePluginAndSave?(id: string): Promise<boolean>;
       disablePluginAndSave?(id: string): Promise<void>;
       /** Obsidian's installer: downloads the release `version` of `repo` and writes .obsidian/plugins/<id>/. */
-      installPlugin?(repo: string, version: string, manifest: PluginManifest): Promise<unknown>;
+      installPlugin?(repo: string, version: string, manifest: PluginManifest): Promise<boolean>;
       uninstallPlugin?(id: string): Promise<void>;
       loadManifests?(): Promise<void>;
     };
@@ -63,6 +63,8 @@ declare module "obsidian" {
     setting?: {
       isOpen?: boolean;
       onClose?(): void;
+      /** The settings tabs of the loaded community plugins (a plugin's tab has its id). */
+      pluginTabs?: { id?: string }[];
       activeTab?: {
         /** "file" (Files and links), "plugins" (Core plugins), "hotkeys", or a plugin's id. */
         id?: string;
@@ -71,6 +73,25 @@ declare module "obsidian" {
         /** The Hotkeys tab: recomputes conflicts and redraws the list, keeping the filter. */
         onHotkeysChanged?(): void;
       } | null;
+    };
+  }
+  interface App {
+    /** Opens a vault file in the system's app for its type (desktop). */
+    openWithDefaultApp?(path: string): void;
+    /** Themes and CSS snippets. */
+    customCss?: {
+      /** Names (without .css) of the snippets in the snippets folder, as last read. */
+      snippets?: string[];
+      /** The snippets that are on (appearance.json's enabledCssSnippets). */
+      enabledSnippets?: Set<string>;
+      /** `.obsidian/snippets`. */
+      getSnippetsFolder?(): string;
+      /** Reads the snippets folder again; with `true`, loads the snippets that are on. */
+      readSnippets?(load?: boolean): Promise<void>;
+      /** Turns a snippet on or off: saves enabledCssSnippets and loads the snippets. */
+      setCssEnabledStatus?(name: string, enabled: boolean): void;
+      /** Sets and loads the theme (cssTheme). */
+      setTheme?(name: string): void;
     };
   }
   interface App {
